@@ -66,19 +66,29 @@ locations and plot them.
   tests through the user's Terminal panel instead.
 - First findings (Dec 21, 2026): units are BE25s. Satellites
   flip between `connected` and
-  `disconnected` over minutes. The main unit's log shows hundreds of `nrd`
-  disassociation and `wds delete sta` (mesh backhaul) events every few minutes.
+  `disconnected` over minutes.
 
 ## decoplot.py
-- Standard-library Python; draws `decolog.py`'s snapshots as one SVG:
-  `decoplot.py [--hours 72] OUTPUT.svg LOGDIR [LOGDIR ...]`.
-- One row per Deco unit (main unit first): a status strip, client count, and
-  5 GHz backhaul link rate (satellites) or failed polls (main unit). Separate
-  small panels rather than two y-axes on one panel.
+- Standard-library Python; draws `decolog.py`'s output and the speed tests as
+  one SVG: `decoplot.py [--hours 72] OUTPUT.svg LOGDIR [LOGDIR ...]`.
+- Top row: speed tests, one panel per machine, read automatically from the CSVs
+  in LOGDIR's parent folder. Tests on any Wi-Fi network other than the machine's
+  most-used one are left out.
+- Then one row per Deco unit (main unit first): status strip, client count, and
+  5 GHz backhaul link rate (satellites) or devices that switched units since the
+  last snapshot (main unit). Separate small panels, never two y-axes on one.
+- Black "unreachable" = 3 or more failed polls in a row. It means the *logging
+  machine* couldn't reach the main unit, so it can also be that machine's own
+  Wi-Fi or the satellite it's on. Gray bands carry it through every row.
+- Dashed line = main unit restart, detected from a new `awn` process ID in the
+  system log.
 - Amber "degraded" = connected but offline to the internet, or on wireless
-  backhaul with signal level 0-1 or no 5 GHz rate. Gray = no data for over
-  15 minutes, so a stopped collector is never drawn as an outage.
+  backhaul with signal level 0-1 or no 5 GHz rate. "No data" = no snapshot for
+  over 15 minutes.
 - Drops between the 10-minute snapshots don't show up.
+- Log entries that are NOT evidence of outages: `nrd` disassociations of the main
+  unit's own MAC, and `conn-indicator` OFFLINE -> ONLINE at :05 past every tenth
+  minute (a routine daemon restart).
 
 ## Privacy
 Never commit log files (`*.csv`, `speedlog/` are in `.gitignore`).

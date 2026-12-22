@@ -7,14 +7,25 @@ LOGDIR is a decolog.py output folder (deco-nodes.csv and deco-clients.csv).
 Several folders can be given if more than one machine polls the same mesh.
 Standard library only, so any Python 3.9+ will do.
 
-One row per Deco unit, main unit first, all sharing one time axis:
+The top row shows internet speed tests, one panel per machine. They are read
+from speedlog.sh's CSVs in LOGDIR's parent folder, leaving out tests made on
+any Wi-Fi network other than the one that machine uses most.
+
+Then one row per Deco unit, main unit first, all sharing one time axis:
   - status strip: connected / degraded / disconnected / no data
   - number of clients attached to the unit
   - satellites: 5 GHz backhaul link rate (the lower of rx and tx)
-    main unit:  failed polls (the Deco timed out or could not be reached)
+    main unit:  devices that switched units since the previous snapshot
 
 "Degraded" means connected, but offline to the internet, or on a wireless
 backhaul with 5 GHz signal level 0-1 or no 5 GHz link rate reported.
+
+"Unreachable" means MIN_FAILS or more polls in a row failed: the machine running
+decolog.py could not reach the main unit. That can be the main unit, the mesh,
+or that machine's own connection. Satellite status is unknown meanwhile.
+
+A dashed line marks a restart of the main unit's mesh software (its "awn"
+process id changed in the system log).
 
 A snapshot is assumed to hold until the next one, for at most HOLD minutes.
 Anything beyond that is drawn as "no data", never as an outage.
@@ -22,8 +33,10 @@ Anything beyond that is drawn as "no data", never as an outage.
 
 import argparse
 import csv
+import gzip
 import math
 import os
+import re
 import sys
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
@@ -31,14 +44,17 @@ from html import escape
 from pathlib import Path
 
 HOLD = timedelta(minutes=15)    # snapshots are normally 10 minutes apart
+POLL = timedelta(seconds=200)   # polls further apart than this are not "in a row"
+MIN_FAILS = 3
 
 INK, INK2, GRID, AXIS = '#191919', '#666666', '#e7e7e7', '#c2c2c2'
-CLIENTS, RATE, POLLS = '#257de0', '#e24d8b', '#666666'
+CLIENTS, RATE, MOVES, SPEED = '#257de0', '#e24d8b', '#666666', '#257de0'
 # color, strip height: height repeats the meaning for color-blind readers
 STATUS = {
     'connected': ('#0aac23', 5),
     'degraded': ('#fbb315', 9),
     'disconnected': ('#dc3c3d', 14),
+    'unreachable': ('#3d3d3d', 14),
     'no data': ('#d4d4d4', 2),
 }
 
@@ -84,18 +100,21 @@ def link_rate(row):
 
 
 def load(dirs, start):
-    """Return ({mac: unit}, [snapshot times], [failed poll times])."""
-    units, times, failures = {}, set(), []
+    """Return ({mac: unit}, [snapshot times], [failed poll times], {time: moves})."""
+    units, times, failures, moves = {}, set(), [], {}
     for d in dirs:
-        counts = Counter()
+        counts, homes = Counter(), defaultdict(dict)
         for c in read_csv(d / 'deco-clients.csv'):
             counts[c['timestamp'], c['deco_mac']] += 1
+            homes[c['timestamp']][c['client_mac']] = c['deco_mac']
         for row in read_csv(d / 'deco-nodes.csv'):
             t = when(row)
             if t is None or t < start:
                 continue
             if row['role'] == 'FAILED':
-                failures.append(t)
+                # a failed log download alone still means the unit answered
+                if not row['name'].startswith('syslog:'):
+                    failures.append(t)
                 continue
             if not row['mac'] or row['group_status'] is None:
                 continue
@@ -108,7 +127,84 @@ def load(dirs, start):
                 'rate': link_rate(row),
                 'link': row['connection_type'],
             }
-    return units, sorted(times), sorted(failures)
+        stamps = sorted((t, k) for k in homes if (t := when({'timestamp': k})) and t >= start)
+        for (t0, k0), (t1, k1) in zip(stamps, stamps[1:]):
+            if t1 - t0 <= HOLD:
+                moves[t1] = sum(homes[k0].get(c, unit) != unit for c, unit in homes[k1].items())
+    return units, sorted(times), sorted(failures), moves
+
+
+def read_syslogs(dirs, start):
+    """Return ([successful fetch times], [main unit restart times])."""
+    fetched, awn = [], []
+    for d in dirs:
+        for f in sorted(d.glob('deco-syslog-*.log*')):
+            if f.name[12:22] < f'{start:%Y-%m-%d}':
+                continue
+            opener = gzip.open if f.suffix == '.gz' else open
+            with opener(f, 'rt', errors='replace') as lines:
+                for line in lines:
+                    if line.startswith('# fetched '):
+                        t = when({'timestamp': line[10:34]})
+                        if t and t >= start:
+                            fetched.append(t)
+                    elif ' awn[' in line and (m := re.search(r' awn\[(\d+)\]', line)):
+                        try:
+                            t = datetime.strptime(line[:24], '%a %b %d %H:%M:%S %Y')
+                        except ValueError:
+                            continue
+                        awn.append((t.astimezone(), m[1]))
+    awn.sort()
+    restarts = [t for (_, a), (t, b) in zip(awn, awn[1:]) if a != b and t >= start]
+    return sorted(fetched), restarts
+
+
+def load_speedtests(dirs, start):
+    """Return {machine: [(time, Mbps or None, had a network connection)]}."""
+    out = {}
+    for f in sorted({p for d in dirs for p in d.resolve().parent.glob('*.csv')}):
+        with f.open(newline='', errors='replace') as fh:    # some files have no header
+            rows = [r for r in csv.reader(fh) if len(r) > 4 and r[1] in ('wifi', 'wired', 'none')]
+        ssids = Counter(r[3] for r in rows if r[1] == 'wifi' and r[3])
+        home = ssids.most_common(1)[0][0] if ssids else ''
+        tests = []
+        for r in rows:
+            t = when({'timestamp': r[0]})
+            if t is None or t < start or (r[1] == 'wifi' and r[3] and r[3] != home):
+                continue
+            mbps = num(r[12]) if len(r) > 14 and r[14] != 'FAILED' else 0
+            tests.append((t, mbps or None, r[1] != 'none'))
+        if tests:
+            out[f.stem] = tests
+    return out
+
+
+def outages(failures, successes):
+    """[(from, to)] for MIN_FAILS or more failed polls with no success between."""
+    polls = sorted([(t, False) for t in failures] + [(t, True) for t in successes])
+    out, run = [], []
+    for t, ok in polls + [(None, True)]:
+        joined = run and t is not None and t - run[-1] <= POLL
+        if not ok and (joined or not run):
+            run.append(t)
+            continue
+        if len(run) >= MIN_FAILS:
+            out.append((run[0], t if joined else run[-1]))
+        run = [] if ok else [t]
+    return out
+
+
+def polled_time(polls):
+    return sum((b - a).total_seconds() for a, b in zip(polls, polls[1:]) if b - a <= POLL)
+
+
+def cut(sp, holes):
+    """Remove the periods in `holes` from [(from, to, x)]."""
+    for h0, h1 in holes:
+        sp = [piece for a, b, p in sp for piece in
+              ([(a, b, p)] if b <= h0 or a >= h1 else [(a, h0, p), (h1, b, p)])
+              if piece[0] < piece[1]]
+    return sp
 
 
 def spans(points, end):
@@ -132,7 +228,7 @@ def merge_status(sp):
 def nice_max(value, floor):
     value = max(value, floor)
     mag = 10 ** math.floor(math.log10(value))
-    return next(m * mag for m in (1, 2, 4, 5, 10) if m * mag >= value)
+    return next(m * mag for m in (1, 1.25, 1.5, 2, 3, 4, 5, 10) if m * mag >= value and (m * mag) % 1 == 0)
 
 
 def ticks(start, end):
@@ -164,8 +260,8 @@ class SVG:
         self.out.append(f'<rect x="{x:.1f}" y="{y:.1f}" width="{max(w, 0.7):.1f}" '
                         f'height="{h:.1f}" fill="{fill}"{extra}>{tip}</rect>')
 
-    def line(self, x1, y1, x2, y2, color):
-        self.out.append(f'<path d="M{x1:.1f} {y1:.1f}L{x2:.1f} {y2:.1f}" stroke="{color}"/>')
+    def line(self, x1, y1, x2, y2, color, extra=''):
+        self.out.append(f'<path d="M{x1:.1f} {y1:.1f}L{x2:.1f} {y2:.1f}" stroke="{color}" {extra}/>')
 
     def text(self, x, y, s, size=11, fill=INK2, anchor='start', weight=400):
         self.out.append(f'<text x="{x:.1f}" y="{y:.1f}" font-size="{size}" fill="{fill}" '
@@ -186,9 +282,44 @@ def draw_steps(svg, x, y, data, color):
                        'stroke-linejoin="round"/>')
 
 
-def render(units, times, failures, start, end, hours):
+def draw_panel(svg, top, plot_w, vmax, label):
+    svg.line(LEFT, top, LEFT + plot_w, top, GRID)
+    svg.line(LEFT, top + PANEL, LEFT + plot_w, top + PANEL, AXIS)
+    svg.text(LEFT - 6, top + 4, f'{vmax:,.0f}', 10, anchor='end')
+    svg.text(LEFT - 6, top + PANEL + 3, '0', 10, anchor='end')
+    svg.text(LEFT - 6, top + PANEL / 2 + 4, label, 10, anchor='end')
+
+
+def draw_speedtests(svg, x, y0, plot_w, tests, max_speed):
+    svg.text(24, y0 + 13, 'Internet', 14, INK, weight=600)
+    svg.text(24, y0 + 30, 'Speed tests, download', 11)
+    for i, (machine, rows) in enumerate(tests.items()):
+        top = y0 + STRIP + i * (PANEL + 2 * GAP)
+        svg.text(LEFT, top - 5, machine, 11, INK, weight=600)
+        draw_panel(svg, top, plot_w, max_speed, 'Mbps')
+        for t, mbps, linked in rows:
+            when_ = f'{machine}, {t:%b %-d %-I:%M %p}'
+            if mbps is not None:
+                cy = top + PANEL * (1 - mbps / max_speed)
+                svg.out.append(f'<circle cx="{x(t):.1f}" cy="{cy:.1f}" r="2.5" fill="{SPEED}">'
+                               f'<title>{escape(when_)}: {mbps:.0f} Mbps</title></circle>')
+                continue
+            color = STATUS['disconnected'][0] if linked else STATUS['unreachable'][0]
+            note = 'test failed' if linked else 'no network connection'
+            cx, cy = x(t), top + PANEL - 5
+            svg.out.append(f'<path d="M{cx - 3:.1f} {cy - 3:.1f}l6 6m0 -6l-6 6" stroke="{color}" '
+                           f'stroke-width="1.8"><title>{escape(when_)}: {note}</title></path>')
+        failed = sum(m is None for _, m, _ in rows)
+        svg.text(LEFT + plot_w + 8, top + 18, f'{100 * failed / len(rows):.0f}%', 13, INK, weight=600)
+        svg.text(LEFT + plot_w + 8, top + 32, 'failed', 10)
+
+
+def render(data, start, end, hours):
+    units, times, moves = data['units'], data['times'], data['moves']
+    down, restarts, tests = data['down'], data['restarts'], data['tests']
     order = sorted(units.values(), key=lambda u: (u['role'] != 'master', u['name'].lower()))
-    height = TOP + ROW * max(len(order), 1) + 34
+    units_top = TOP + (len(tests) * (PANEL + 2 * GAP) + 22 if tests else 0)
+    height = units_top + ROW * max(len(order), 1) + 50
     svg = SVG()
     span = (end - start).total_seconds()
     plot_w = WIDTH - LEFT - RIGHT
@@ -197,71 +328,75 @@ def render(units, times, failures, start, end, hours):
         return LEFT + (t - start).total_seconds() / span * plot_w
 
     svg.rect(0, 0, WIDTH, height, '#ffffff')
-    svg.text(24, 32, 'Deco mesh', 18, INK, weight=600)
+    svg.text(24, 32, 'Internet and Deco mesh', 18, INK, weight=600)
     if times:
         stale = end - times[-1]
         svg.text(24, 52, f'Last {hours:g} hours, drawn {end:%b %-d, %Y, %-I:%M %p}. '
                          f'Latest snapshot {times[-1]:%b %-d, %-I:%M %p} ({ago(stale)} ago).', 12)
         if stale > 2 * HOLD:
-            svg.text(24, 70, f'⚠ No new snapshots for {ago(stale)}: check the machine running decolog.py.',
-                     12, '#b3261e', weight=600)
+            svg.text(24, 70, f'⚠ No new snapshots for {ago(stale)}: the main unit is unreachable, '
+                             'or decolog.py is not running.', 12, '#b3261e', weight=600)
     else:
         svg.text(24, 52, f'No snapshots in the last {hours:g} hours.', 12)
 
-    lx = WIDTH - RIGHT - 450
+    lx = WIDTH - RIGHT - 580
     for name, (color, h) in STATUS.items():
         svg.rect(lx, 32 - h, 22, h, color)
         svg.text(lx + 28, 32, name.capitalize(), 12)
         lx += 122
 
+    # --- gridlines, and a band through every row while the main unit is unreachable
     tick_list = ticks(start, end)
     daily = len(tick_list) > 1 and tick_list[1] - tick_list[0] >= timedelta(hours=23)
-    max_clients = nice_max(max((p['clients'] for u in order for p in u['points'].values()),
-                               default=0), 4)
-    max_rate = nice_max(max((p['rate'] or 0 for u in order for p in u['points'].values()),
-                            default=0), 100)
-    # failed polls per bin, wide enough that a bar is visible
-    bin_s = next(s for s in (600, 1800, 3600, 7200, 21600, 86400, 604800, 10**9)
-                 if s / span * plot_w >= 5)
-    bins = Counter(int(t.timestamp() // bin_s) for t in failures)
-    bin_label = {600: '10 min', 1800: '30 min', 3600: 'hour', 7200: '2 hours',
-                 21600: '6 hours', 86400: 'day', 604800: 'week'}.get(bin_s, 'bin')
-    max_polls = nice_max(max(bins.values(), default=0), 4)
+    bottom = units_top + ROW * len(order) - 16
+    for t in tick_list:
+        svg.line(x(t), TOP + STRIP, x(t), bottom, GRID)
+    for a, b in down:
+        svg.rect(x(a), TOP + STRIP, x(b) - x(a), bottom - TOP - STRIP,
+                 STATUS['unreachable'][0], fill_opacity=0.1)
+
+    if tests:
+        fastest = max((m or 0 for rows in tests.values() for _, m, _ in rows), default=0)
+        draw_speedtests(svg, x, TOP, plot_w, tests, nice_max(fastest, 20))
+
+    points = [p for u in order for p in u['points'].values()]
+    max_clients = nice_max(max((p['clients'] for p in points), default=0), 4)
+    max_rate = nice_max(max((p['rate'] or 0 for p in points), default=0), 100)
+    max_moves = nice_max(max(moves.values(), default=0), 4)
 
     for i, u in enumerate(order):
-        y0 = TOP + i * ROW
+        y0 = units_top + i * ROW
         y1, y2 = y0 + STRIP + GAP, y0 + STRIP + PANEL + 2 * GAP
         master = u['role'] == 'master'
-        sp = spans(u['points'], end)
+        full = spans(u['points'], end)
+        sp = cut(full, down)
         last = u['points'][max(u['points'])]
 
         # --- left column: name and summary
-        seen = defaultdict(float)
-        for a, b, p in sp:
-            seen[p['status']] += (b - a).total_seconds()
-        total = sum(seen.values()) or 1
-        up = 100 * (1 - seen['disconnected'] / total)
-        states = [p['status'] == 'disconnected' for _, _, p in sp]
-        drops = sum(b and not a for a, b in zip(states, states[1:]))
         svg.text(24, y0 + 13, u['name'], 14, INK, weight=600)
         svg.text(24, y0 + 30, 'Main unit' if master else 'Satellite', 11)
-        svg.text(24, y0 + 50, f'Up {up:.0f}% of observed time', 11)
-        svg.text(24, y0 + 65, f'{drops} drop{"" if drops == 1 else "s"} seen', 11)
+        if master:
+            lost = sum((b - a).total_seconds() for a, b in down)
+            polled = data['polled']
+            if polled:
+                svg.text(24, y0 + 50, f'Unreachable {100 * lost / polled:.0f}% of the time', 11)
+            svg.text(24, y0 + 65, f'{len(down)} outage{"" if len(down) == 1 else "s"}, '
+                                  f'{len(restarts)} restart{"" if len(restarts) == 1 else "s"}', 11)
+        else:
+            seen = defaultdict(float)
+            for a, b, p in sp:
+                seen[p['status']] += (b - a).total_seconds()
+            total = sum(seen.values()) or 1
+            states = [p['status'] == 'disconnected' for _, _, p in full]
+            drops = sum(b and not a for a, b in zip(states, states[1:]))
+            svg.text(24, y0 + 50, f'Up {100 * (1 - seen["disconnected"] / total):.0f}% of known time', 11)
+            svg.text(24, y0 + 65, f'{drops} drop{"" if drops == 1 else "s"} seen', 11)
 
-        # --- grid
-        for t in tick_list:
-            svg.line(x(t), y1, x(t), y2 + PANEL, GRID)
-        for top, vmax, label in (
-                (y1, max_clients, 'clients'),
-                (y2, max_polls if master else max_rate,
-                 f'failed polls/{bin_label}' if master else 'Mbps')):
-            svg.line(LEFT, top, LEFT + plot_w, top, GRID)
-            svg.line(LEFT, top + PANEL, LEFT + plot_w, top + PANEL, AXIS)
-            svg.text(LEFT - 6, top + 4, f'{vmax:,.0f}', 10, anchor='end')
-            svg.text(LEFT - 6, top + PANEL + 3, '0', 10, anchor='end')
-            svg.text(LEFT - 6, top + PANEL / 2 + 4, label, 10, anchor='end')
+        draw_panel(svg, y1, plot_w, max_clients, 'clients')
+        draw_panel(svg, y2, plot_w, max_moves if master else max_rate,
+                   'devices switching' if master else 'Mbps')
 
-        # --- status strip, with a faint tint through the panels when down
+        # --- status strip, with a faint tint through the panels when disconnected
         svg.rect(LEFT, y0 + STRIP - 2, plot_w, 2, STATUS['no data'][0])
         for a, b, status in merge_status(sp):
             color, h = STATUS[status]
@@ -269,6 +404,11 @@ def render(units, times, failures, start, end, hours):
             if status == 'disconnected':
                 svg.rect(x(a), y1, x(b) - x(a), y2 + PANEL - y1, color, fill_opacity=0.08)
             svg.rect(x(a), y0 + STRIP - h, x(b) - x(a), h, color, tip)
+        if master:
+            color, h = STATUS['unreachable']
+            for a, b in down:
+                svg.rect(x(a), y0 + STRIP - h, x(b) - x(a), h, color,
+                         f'Main unit unreachable, {a:%b %-d %-I:%M %p} to {b:%-I:%M %p}')
 
         # --- clients
         draw_steps(svg, x, lambda v: y1 + PANEL * (1 - v / max_clients),
@@ -277,24 +417,25 @@ def render(units, times, failures, start, end, hours):
         svg.text(rx, y1 + 18, f'{last["clients"]}', 13, INK, weight=600)
         svg.text(rx, y1 + 32, 'latest', 10)
 
-        # --- backhaul rate, or failed polls for the main unit
+        # --- backhaul rate, or devices switching units in the main unit's row
         if master:
-            for b, n in bins.items():
-                a = datetime.fromtimestamp(b * bin_s).astimezone()
-                xa = max(x(a), LEFT)
-                xb = min(x(a + timedelta(seconds=bin_s)), LEFT + plot_w)
-                h = PANEL * n / max_polls
-                svg.rect(xa, y2 + PANEL - h, xb - xa - 1, h, POLLS,
-                         f'{n} failed polls from {a:%b %-d %-I:%M %p}')
-            svg.text(rx, y2 + 18, f'{len(failures)}', 13, INK, weight=600)
-            svg.text(rx, y2 + 32, 'in total', 10)
+            ts = sorted(u['points'])
+            for a, b in zip(ts, ts[1:]):
+                n = moves.get(b, 0)
+                if n:
+                    h = PANEL * n / max_moves
+                    svg.rect(x(a), y2 + PANEL - h, x(b) - x(a) - 0.5, h, MOVES,
+                             f'{n} devices switched units, {a:%b %-d %-I:%M %p} to {b:%-I:%M %p}')
+            if moves:
+                svg.text(rx, y2 + 18, f'{sum(moves.values()) / len(moves):.1f}', 13, INK, weight=600)
+                svg.text(rx, y2 + 32, 'average', 10)
         else:
             draw_steps(svg, x, lambda v: y2 + PANEL * (1 - v / max_rate),
                        [(a, b, p['rate']) for a, b, p in sp], RATE)
-            wired = [(a, b) for a, b, p in sp if p['link'] == 'wired']
-            for a, b in wired:    # a cable has no radio link rate to plot
-                svg.rect(x(a), y2 + PANEL - 3, x(b) - x(a), 3, AXIS,
-                         f'Wired backhaul, {a:%b %-d %-I:%M %p}')
+            for a, b, p in sp:    # a cable has no radio link rate to plot
+                if p['link'] == 'wired':
+                    svg.rect(x(a), y2 + PANEL - 3, x(b) - x(a), 3, AXIS,
+                             f'Wired backhaul, {a:%b %-d %-I:%M %p}')
             if last['link'] == 'wired':
                 value = 'wired'
             else:
@@ -302,13 +443,19 @@ def render(units, times, failures, start, end, hours):
             svg.text(rx, y2 + 18, value, 13, INK, weight=600)
             svg.text(rx, y2 + 32, 'latest', 10)
 
-    base = TOP + ROW * len(order) - 4
+    for t in restarts:
+        svg.line(x(t), TOP + STRIP, x(t), bottom, INK, 'stroke-dasharray="4 3"')
+        svg.text(x(t) + 4, units_top - 5, 'main unit restart', 10, INK)
+
+    base = bottom + 16
     for t in tick_list:
         label = f'{t:%b %-d}' if daily or (t.hour == 0 and t.minute == 0) else f'{t:%-I:%M %p}'
         svg.text(x(t), base, label, 11, anchor='middle')
-    svg.text(LEFT, base + 22, 'Blue: clients on the unit. Pink: 5 GHz backhaul link rate, '
-             'the lower of rx and tx; gray base line: wired backhaul. '
-             'Drops between snapshots are not visible.', 11)
+    svg.text(LEFT, base + 22, 'Speed tests: blue dot = download speed, red × = failed, '
+             'black × = that machine had no network connection. Gray band: the logging machine '
+             'could not reach the main unit.', 11)
+    svg.text(LEFT, base + 37, 'Units: blue = clients. Pink = 5 GHz backhaul link rate, the lower '
+             'of rx and tx; gray base line = wired. Drops between 10-minute snapshots are not visible.', 11)
 
     return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {WIDTH} {height}" '
             f'width="{WIDTH}" height="{height}" '
@@ -331,11 +478,18 @@ def main():
 
     end = datetime.now().astimezone()
     start = end - timedelta(hours=args.hours)
-    units, times, failures = load(args.logdir, start)
+    units, times, failures, moves = load(args.logdir, start)
+    fetched, restarts = read_syslogs(args.logdir, start)
     if times:    # do not leave most of the chart blank while history builds up
         start = max(start, times[0] - (end - times[0]) * 0.01)
         failures = [t for t in failures if t >= start]
-    svg = render(units, times, failures, start, end, args.hours)
+    good = times + fetched
+    svg = render({
+        'units': units, 'times': times, 'moves': moves,
+        'down': outages(failures, good), 'polled': polled_time(sorted(failures + good)),
+        'restarts': [t for t in restarts if t >= start],
+        'tests': load_speedtests(args.logdir, start),
+    }, start, end, args.hours)
 
     # replace in one step so a viewer or Dropbox never sees half a file
     tmp = args.output.with_name(f'.{args.output.name}.tmp')
