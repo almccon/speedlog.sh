@@ -15,6 +15,9 @@ tplinkdeco.net admin page uses), then:
      internet status)...
   3. ...and one row per online client to deco-clients.csv, recording which
      Deco unit it is attached to and on which band.
+  4. About once a day per unit, asks TP-Link (through the Deco) whether newer
+     firmware is available and appends the answer to deco-firmware.csv. This
+     only checks; it never downloads or installs anything.
 
 Then it signs out: the Deco allows only one admin session at a time, so a
 run will also kick you out of the web admin page if you have it open.
@@ -56,7 +59,11 @@ from tplinkrouterc6u import TPLinkDecoClient
 DEFAULT_CONF = Path.home() / '.config' / 'decolog' / 'decolog.conf'
 LOG_EXPORT_PATH = 'admin/log_export?form=save_log&operation=save'
 LOG_BUILD_PATH = 'admin/log_export?form=feedback_log'
+FIRMWARE_CHECK_PATH = 'admin/cloud?form=firmware_status'
 SNAPSHOT_MARKER = '.deco-snapshot-last'
+FIRMWARE_MARKER = '.deco-firmware-last'
+FIRMWARE_HOURS = 24         # check each unit this often...
+FIRMWARE_RETRY_HOURS = 1    # ...but never ask more often than this
 # Fail fast: a run that hangs on a slow Deco blocks the next minute's run
 # (cron uses flock), so give up quickly and let the next run try again.
 HTTP_TIMEOUT = 20
@@ -68,6 +75,8 @@ NODE_FIELDS = ['timestamp', 'mac', 'name', 'role', 'model', 'ip', 'firmware',
                'tx_rate_2g', 'tx_rate_5g']
 CLIENT_FIELDS = ['timestamp', 'deco_mac', 'deco_name', 'client_mac', 'client_name',
                  'ip', 'wire_type', 'band', 'network', 'down_speed', 'up_speed']
+FIRMWARE_FIELDS = ['timestamp', 'mac', 'name', 'model', 'firmware', 'new_version',
+                   'update_available']
 
 
 def now():
@@ -289,12 +298,72 @@ def record_nodes_and_clients(router, out_dir):
     return devices, len(node_rows), len(client_rows)
 
 
+# ---------------------------------------------------------------- firmware
+
+def firmware_due(devices, out_dir):
+    """True if a connected unit hasn't been checked lately, or its version changed.
+
+    Units that are offline report no version and can't be checked, so this
+    goes unit by unit: one that comes back gets its turn then.
+    """
+    marker = out_dir / FIRMWARE_MARKER
+    clock = datetime.now().timestamp()
+    if marker.exists() and clock - marker.stat().st_mtime < FIRMWARE_RETRY_HOURS * 3600:
+        return False
+    checked = {}
+    path = out_dir / 'deco-firmware.csv'
+    if path.exists():
+        with path.open(newline='') as f:
+            for row in csv.DictReader(f):
+                checked[row['mac']] = row
+    for d in devices:
+        version = d.get('software_ver')
+        if not version:
+            continue
+        row = checked.get(d.get('mac'))
+        if not row or row['firmware'] != version:
+            return True
+        when = datetime.strptime(row['timestamp'], '%Y-%m-%dT%H:%M:%S%z')
+        if clock - when.timestamp() >= FIRMWARE_HOURS * 3600:
+            return True
+    return False
+
+
+def record_firmware(router, out_dir):
+    """Ask whether updates are available, as the web UI's Check for Upgrades does.
+
+    The same endpoint also takes "download" and "upgrade" operations. Only
+    ever send "check".
+    """
+    (out_dir / FIRMWARE_MARKER).touch()     # count failed attempts too
+    result = router.request(FIRMWARE_CHECK_PATH, json.dumps({'operation': 'check'}))
+    ts, rows = now(), []
+    for d in (result or {}).get('fw_list', []):
+        # Offline units have no version. No answer is not the same as "up to date".
+        if not d.get('software_ver') or not d.get('new_version') or 'need_to_upgrade' not in d:
+            continue
+        rows.append({
+            'timestamp': ts,
+            'mac': d.get('mac', ''),
+            'name': decode_name(d.get('custom_nickname') or d.get('nickname')),
+            'model': d.get('device_model', ''),
+            'firmware': d['software_ver'],
+            'new_version': decode_name(d['new_version']),
+            'update_available': 'yes' if d['need_to_upgrade'] else 'no',
+        })
+    if not rows:
+        raise RuntimeError('the Deco gave no answer about updates')
+    append_csv(out_dir / 'deco-firmware.csv', FIRMWARE_FIELDS, rows)
+
+
 # ---------------------------------------------------------------------- main
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     ap.add_argument('-c', '--config', default=DEFAULT_CONF, type=Path)
     ap.add_argument('--no-syslog', action='store_true', help='skip the log download')
+    ap.add_argument('--check-firmware', action='store_true',
+                    help='check for firmware updates now, even if not due')
     ap.add_argument('--debug', action='store_true', help='show log-export responses')
     ap.add_argument('--dump-raw', action='store_true',
                     help='print the raw device_list JSON (to find new fields)')
@@ -308,7 +377,7 @@ def main():
     router = TPLinkDecoClient(cfg['host'], cfg['password'], verify_ssl=cfg['verify'],
                               timeout=HTTP_TIMEOUT)
     router._RETRY_MAX = 0   # the library retries timeouts up to twice, with backoff
-    errors = []
+    errors, devices = [], []
     n_nodes = n_clients = n_new = n_total = '-'
     try:
         router.authorize()
@@ -325,6 +394,13 @@ def main():
                 n_new, n_total = record_syslog(router, out_dir, cfg['drop'], args.debug, started)
             except Exception as e:
                 errors.append(f'syslog: {e}')
+        # Last, so a slow answer from TP-Link can't cost log entries. A failure
+        # isn't recorded in deco-nodes.csv: it doesn't mean the Deco is down.
+        if args.check_firmware or firmware_due(devices, out_dir):
+            try:
+                record_firmware(router, out_dir)
+            except Exception as e:
+                print(f'decolog: firmware check: {e}', file=sys.stderr)
     except Exception as e:
         errors.append(f'login: {e}')
     finally:

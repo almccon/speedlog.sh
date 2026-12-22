@@ -58,6 +58,11 @@ locations and plot them.
   per unit: role, `group_status`, parent, backhaul signal and rates) and
   `deco-clients.csv` (which unit each client is on, via `client_list` queried
   per unit MAC).
+- About once a day per unit it logs `deco-firmware.csv`: current version, newest
+  version, and `update_available` (yes/no). It sends `{"operation":"check"}` to
+  `admin/cloud?form=firmware_status`, as the web UI's Check for Upgrades does.
+  That endpoint also accepts `upgrade`; never send it. Offline units can't be
+  checked, so they get their turn when they reconnect. `--check-firmware` checks now.
 - Config: `~/.config/decolog/decolog.conf` (template: `decolog.conf.example`).
   Output defaults to `~/Dropbox/speedlog/deco-<hostname>/`.
 - The Deco allows one admin session at a time, so each run signs out and will
@@ -85,6 +90,9 @@ locations and plot them.
 - Amber "degraded" = connected but offline to the internet, or on wireless
   backhaul with signal level 0-1 or no 5 GHz rate. "No data" = no snapshot for
   over 15 minutes.
+- Firmware: a red line at the top names units with an update available, and each
+  row shows its version. "Not checked" = no check in the last 3 days, or none
+  since the version changed.
 - Drops between the 10-minute snapshots don't show up.
 - Log entries that are NOT evidence of outages: `nrd` disassociations of the main
   unit's own MAC, and `conn-indicator` OFFLINE -> ONLINE at :05 past every tenth

@@ -119,7 +119,7 @@ def load(dirs, start):
             if not row['mac'] or row['group_status'] is None:
                 continue
             times.add(t)
-            u = units.setdefault(row['mac'], {'points': {}})
+            u = units.setdefault(row['mac'], {'mac': row['mac'], 'points': {}})
             u['name'], u['role'] = row['name'], row['role']
             u['points'][t] = {
                 'status': classify(row),
@@ -192,6 +192,32 @@ def outages(failures, successes):
             out.append((run[0], t if joined else run[-1]))
         run = [] if ok else [t]
     return out
+
+
+def load_firmware(dirs, start):
+    """Return {mac: (version, newer version or None, checked recently)}."""
+    current, checks = {}, {}
+    for d in dirs:
+        for name, latest in (('deco-nodes.csv', current), ('deco-firmware.csv', checks)):
+            for row in read_csv(d / name):
+                t = when(row)
+                if t and row.get('firmware') and (row['mac'] not in latest or t > latest[row['mac']][0]):
+                    latest[row['mac']] = (t, row)
+    out = {}
+    for mac in current.keys() | checks.keys():
+        version = max((v[mac] for v in (current, checks) if mac in v), key=lambda v: v[0])[1]['firmware']
+        t, row = checks.get(mac, (None, None))
+        # a check made before the unit was updated says nothing about it now
+        valid = row is not None and row['firmware'] == version
+        newer = row['new_version'] if valid and row['update_available'] == 'yes' else None
+        out[mac] = (version, newer, valid and t >= start)
+    return out
+
+
+def short_version(version, other=''):
+    """'1.3.5 Build 26111212 Rel. 60341' -> '1.3.5', plus the build if `other` matches it."""
+    short = version.split(' ')[0]
+    return version.split(' Rel')[0] if other and other.split(' ')[0] == short else short
 
 
 def polled_time(polls):
@@ -333,9 +359,21 @@ def render(data, start, end, hours):
         stale = end - times[-1]
         svg.text(24, 52, f'Last {hours:g} hours, drawn {end:%b %-d, %Y, %-I:%M %p}. '
                          f'Latest snapshot {times[-1]:%b %-d, %-I:%M %p} ({ago(stale)} ago).', 12)
+        notes = []
         if stale > 2 * HOLD:
-            svg.text(24, 70, f'⚠ No new snapshots for {ago(stale)}: the main unit is unreachable, '
-                             'or decolog.py is not running.', 12, '#b3261e', weight=600)
+            notes.append(f'⚠ No new snapshots for {ago(stale)}: the main unit is unreachable, '
+                         'or decolog.py is not running.')
+        updates = defaultdict(list)
+        for mac, u in sorted(units.items(), key=lambda i: i[1]['name'].lower()):
+            version, newer, _ = data['firmware'].get(mac, ('', None, False))
+            if newer:
+                updates[short_version(newer, version)].append(u['name'])
+        if updates:
+            notes.append('⚠ Firmware update available: ' + '; '.join(
+                f'{", ".join(names)} (to {v})' for v, names in updates.items())
+                + '. Install it from the Deco app.')
+        for i, note in enumerate(notes):
+            svg.text(24, 69 + 15 * i, note, 12, '#b3261e', weight=600)
     else:
         svg.text(24, 52, f'No snapshots in the last {hours:g} hours.', 12)
 
@@ -391,6 +429,15 @@ def render(data, start, end, hours):
             drops = sum(b and not a for a, b in zip(states, states[1:]))
             svg.text(24, y0 + 50, f'Up {100 * (1 - seen["disconnected"] / total):.0f}% of known time', 11)
             svg.text(24, y0 + 65, f'{drops} drop{"" if drops == 1 else "s"} seen', 11)
+
+        version, newer, checked = data['firmware'].get(u['mac'], ('', None, False))
+        if newer:
+            svg.text(24, y0 + 80, f'Firmware {short_version(version, newer)}', 11)
+            svg.text(24, y0 + 95, f'Update to {short_version(newer, version)}', 11, '#b3261e', weight=600)
+        else:
+            note = '(up to date)' if checked else '(not checked)'
+            svg.text(24, y0 + 80, f'Firmware {short_version(version)} {note}' if version
+                     else 'Firmware unknown', 11)
 
         draw_panel(svg, y1, plot_w, max_clients, 'clients')
         draw_panel(svg, y2, plot_w, max_moves if master else max_rate,
@@ -489,6 +536,7 @@ def main():
         'down': outages(failures, good), 'polled': polled_time(sorted(failures + good)),
         'restarts': [t for t in restarts if t >= start],
         'tests': load_speedtests(args.logdir, start),
+        'firmware': load_firmware(args.logdir, end - timedelta(days=3)),
     }, start, end, args.hours)
 
     # replace in one step so a viewer or Dropbox never sees half a file
