@@ -56,6 +56,10 @@ from tplinkrouterc6u import TPLinkDecoClient
 DEFAULT_CONF = Path.home() / '.config' / 'decolog' / 'decolog.conf'
 LOG_EXPORT_PATH = 'admin/log_export?form=save_log&operation=save'
 LOG_BUILD_PATH = 'admin/log_export?form=feedback_log'
+SNAPSHOT_MARKER = '.deco-snapshot-last'
+# Fail fast: a run that hangs on a slow Deco blocks the next minute's run
+# (cron uses flock), so give up quickly and let the next run try again.
+HTTP_TIMEOUT = 20
 LOG_LEVEL_ALL = 8   # from admin/log_export?form=types: 1 ALERT .. 7 DEBUG, 8 ALL
 
 NODE_FIELDS = ['timestamp', 'mac', 'name', 'role', 'model', 'ip', 'firmware',
@@ -105,7 +109,9 @@ def load_config(path):
 def snapshot_due(out_dir, minutes):
     """Unit/client snapshots are bulkier and change slowly, so take them only
     every `minutes`, even though the log has to be polled every couple of minutes."""
-    f = out_dir / 'deco-nodes.csv'
+    # A marker touched only on success: deco-nodes.csv's own mtime also moves
+    # when a FAILED row is appended, which used to postpone the next snapshot.
+    f = out_dir / SNAPSHOT_MARKER
     if minutes <= 0 or not f.exists():
         return True
     age = datetime.now().timestamp() - f.stat().st_mtime
@@ -145,7 +151,7 @@ def fetch_syslog(router, debug=False):
     """
     router.request(LOG_BUILD_PATH, json.dumps({'operation': 'build', 'level': LOG_LEVEL_ALL}))
     url = f'{router.host}/cgi-bin/luci/;stok={router._stok}/{LOG_EXPORT_PATH}'
-    resp = requests.get(url, cookies={'sysauth': router._sysauth}, timeout=60,
+    resp = requests.get(url, cookies={'sysauth': router._sysauth}, timeout=HTTP_TIMEOUT,
                         verify=router._verify_ssl)
     if debug:
         print(f'[debug] GET {LOG_EXPORT_PATH} -> HTTP {resp.status_code}, '
@@ -208,7 +214,7 @@ def rotate_logs(out_dir):
             old.unlink()
 
 
-def record_syslog(router, out_dir, drop, debug):
+def record_syslog(router, out_dir, drop, debug, started):
     entries = parse_entries(fetch_syslog(router, debug), drop)
     state = out_dir / '.deco-syslog-last.txt'
     previous = state.read_text(errors='replace').splitlines() if state.exists() else []
@@ -216,7 +222,8 @@ def record_syslog(router, out_dir, drop, debug):
     if fresh:
         rotate_logs(out_dir)
         with (out_dir / f'deco-syslog-{datetime.now():%Y-%m-%d}.log').open('a') as f:
-            f.write(f'# fetched {now()}: {len(fresh)} new of {len(entries)} kept entries\n')
+            took = datetime.now().timestamp() - started
+            f.write(f'# fetched {now()} in {took:.0f}s: {len(fresh)} new of {len(entries)} kept entries\n')
             # No overlap with the last fetch means the buffer wrapped (or the
             # Deco rebooted) in between, so some entries may be missing.
             if previous and len(fresh) == len(entries):
@@ -297,7 +304,10 @@ def main():
     out_dir = cfg['out_dir']
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    router = TPLinkDecoClient(cfg['host'], cfg['password'], verify_ssl=cfg['verify'])
+    started = datetime.now().timestamp()
+    router = TPLinkDecoClient(cfg['host'], cfg['password'], verify_ssl=cfg['verify'],
+                              timeout=HTTP_TIMEOUT)
+    router._RETRY_MAX = 0   # the library retries timeouts up to twice, with backoff
     errors = []
     n_nodes = n_clients = n_new = n_total = '-'
     try:
@@ -305,13 +315,14 @@ def main():
         if args.dump_raw or snapshot_due(out_dir, cfg['snapshot_minutes']):
             try:
                 devices, n_nodes, n_clients = record_nodes_and_clients(router, out_dir)
+                (out_dir / SNAPSHOT_MARKER).touch()
                 if args.dump_raw:
                     print(json.dumps(devices, indent=1))
             except Exception as e:
                 errors.append(f'nodes/clients: {e}')
         if not args.no_syslog:
             try:
-                n_new, n_total = record_syslog(router, out_dir, cfg['drop'], args.debug)
+                n_new, n_total = record_syslog(router, out_dir, cfg['drop'], args.debug, started)
             except Exception as e:
                 errors.append(f'syslog: {e}')
     except Exception as e:
