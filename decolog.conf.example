@@ -1,0 +1,19 @@
+# Copy to ~/.config/decolog/decolog.conf and chmod 600. Never commit the real file.
+[deco]
+# The main Deco's admin address (tplinkdeco.net only resolves on the Deco network).
+host = https://tplinkdeco.net
+# The password you use to sign in to the Deco web admin page.
+# Alternatively leave this out and set DECO_PASSWORD in the environment.
+password =
+# Where to write deco-syslog.log, deco-nodes.csv, and deco-clients.csv.
+# Default: ~/Dropbox/speedlog/deco-<hostname>
+# output_dir = ~/Dropbox/speedlog/deco
+# The Deco uses a self-signed certificate; leave this off unless you've changed that.
+# verify_ssl = no
+# Take unit/client snapshots only this often (minutes); the log itself is
+# fetched on every run. 0 = every run.
+# snapshot_minutes = 10
+# Regex of log entries to discard. Default drops TP-Link cloud-auth (tpap)
+# chatter, which fills the log buffer and includes session tokens.
+# Set it empty to keep everything.
+# drop_pattern = (see DEFAULT_DROP in decolog.py)
