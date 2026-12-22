@@ -69,6 +69,17 @@ locations and plot them.
   `disconnected` over minutes. The main unit's log shows hundreds of `nrd`
   disassociation and `wds delete sta` (mesh backhaul) events every few minutes.
 
+## decoplot.py
+- Standard-library Python; draws `decolog.py`'s snapshots as one SVG:
+  `decoplot.py [--hours 72] OUTPUT.svg LOGDIR [LOGDIR ...]`.
+- One row per Deco unit (main unit first): a status strip, client count, and
+  5 GHz backhaul link rate (satellites) or failed polls (main unit). Separate
+  small panels rather than two y-axes on one panel.
+- Amber "degraded" = connected but offline to the internet, or on wireless
+  backhaul with signal level 0-1 or no 5 GHz rate. Gray = no data for over
+  15 minutes, so a stopped collector is never drawn as an outage.
+- Drops between the 10-minute snapshots don't show up.
+
 ## Privacy
 Never commit log files (`*.csv`, `speedlog/` are in `.gitignore`).
 BSSIDs can be geolocated via public Wi-Fi databases.
