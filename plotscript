@@ -55,14 +55,16 @@ if (empty_range != 1 && exists("xrange_from") && exists("xrange_to")) \
 # enable all titles and labels that need to be plotted once
 # config with: gnuplot -e 'plot_title = "My Machine"' ...
 if (!exists("plot_title")) plot_title = "Speedtest Results";
-set title plot_title
+set title plot_title noenhanced  # network names may contain _ or ^
 set timestamp "plotted %F %T %Z"
 set xlabel "Measurement Date (Local)"
 set ylabel "Bandwidth" offset -12, 0
 set xtics format "%Y-%m-%d\n%H:%M:%S" out
 
-# set upper ping range
+# set upper ping range; the cap keeps a few extreme values from flattening
+# the rest (points above it are not drawn)
 pingrange = PING_mean + (3 * PING_stddev)
+if (pingrange > 3 * PING_up_quartile) pingrange = 3 * PING_up_quartile;
 if (pingrange < 50) pingrange = 50;
 
 # --> plot ping
@@ -74,7 +76,7 @@ set y2range [0:pingrange]
 set key at graph 1, graph 0.92
 set linetype 1 lw 1 lc rgb rgb_ping pt 1
 plot \
-  ARG1 using 1:10 title gprintf("Ping (avg. %.0f ms)", PING_mean) axes x1y2 with points lt 1
+  ARG1 using 1:10 title gprintf("Ping (median %.0f ms)", PING_median) axes x1y2 with points lt 1
 
 # unset elements that would be duplicate
 unset title
@@ -88,11 +90,16 @@ set grid
 
 # ---------- plot 2/3: download ----------
 
+# fit whichever is faster, unless upload has a scale of its own
+bandwidth_max = DOWNLOAD_max
+if (ulscale == 1.0 && UPLOAD_max > DOWNLOAD_max) bandwidth_max = UPLOAD_max
+
 # if download marker is given, use it for yrange
 if (dlmarker) \
   set arrow from graph 0,first marker_download to graph 1,first marker_download \
   nohead lw 2 dt "-" lc rgb rgb_download_text back; \
   set yrange [0:marker_download*1.5]; \
+else if (bandwidth_max > DOWNLOAD_max) set yrange [0:bandwidth_max*1.1]; \
 else set yrange [0:*]
 
 # mark the average
@@ -101,7 +108,7 @@ set arrow from graph 0,first DOWNLOAD_mean to graph 1,first DOWNLOAD_mean \
 
 # find a sensible tick interval manually
 if (dlmarker) ymax = marker_download * 1.2 / 1000000; \
-else          ymax = DOWNLOAD_max / 1000000;
+else          ymax = bandwidth_max / 1000000;
 if (ymax /   1 < 10) i =   1; else \
 if (ymax /   2 < 10) i =   2; else \
 if (ymax /   5 < 10) i =   5; else \

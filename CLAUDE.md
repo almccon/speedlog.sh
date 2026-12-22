@@ -90,14 +90,24 @@ locations and plot them.
   unit's own MAC, and `conn-indicator` OFFLINE -> ONLINE at :05 past every tenth
   minute (a routine daemon restart).
 
+## speedplot.py and plotscript
+- `speedplot.py LOG.csv [LOG.csv ...]` draws one speed test chart per network:
+  `<hostname>.csv` -> `<hostname>-<network>.svg` (all Ethernet tests share
+  `-wired`). It splits the log and runs `plotscript` (gnuplot) on each part.
+- Runs from the user crontab every minute; it redraws only charts whose log changed.
+- Failed tests are counted in the title but not drawn. Tests with link `none`
+  belong to no network and are left out, as are networks with fewer than 2
+  successful tests. Lines break when a network goes unused for over 24 hours.
+- `plotscript` still works directly on a whole CSV, with all networks mixed.
+
 ## Privacy
 Never commit log files (`*.csv`, `speedlog/` are in `.gitignore`).
 BSSIDs can be geolocated via public Wi-Fi databases.
 
 ## Planned next steps
 1. Verify Wi-Fi rows and build the Deco BSSID lookup table.
-2. Extend `plotscript` (adapted from ansemjo/speedtest-plotter) to split
-   lines by link type and BSSID.
+2. Split the speed test charts by BSSID as well as by network (`plotscript` is
+   adapted from ansemjo/speedtest-plotter).
 3. Later: a hub machine (old Intel Mac Mini running Debian/Ubuntu Server,
    or a small VPS) that receives logs from remote machines via rsync over
    SSH (old OS X machines can't use Dropbox anymore), optionally pushes
