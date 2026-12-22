@@ -24,6 +24,7 @@ import argparse
 import csv
 import math
 import os
+import sys
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 from html import escape
@@ -321,6 +322,12 @@ def main():
     ap.add_argument('logdir', type=Path, nargs='+')
     ap.add_argument('--hours', type=float, default=72, help='time window (default 72)')
     args = ap.parse_args()
+
+    # Keep the existing chart if there is nothing to read. Under macOS cron this
+    # usually means cron lacks Full Disk Access, so "deco-*/" did not expand.
+    if not any((d / 'deco-nodes.csv').exists() for d in args.logdir):
+        sys.exit('decoplot: no deco-nodes.csv in: ' + ', '.join(map(str, args.logdir))
+                 + ' (missing folder, or no permission to read it?)')
 
     end = datetime.now().astimezone()
     start = end - timedelta(hours=args.hours)
