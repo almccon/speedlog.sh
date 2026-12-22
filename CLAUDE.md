@@ -40,6 +40,35 @@ locations and plot them.
   (requires `sudo ipconfig setverbose 1` once — persists across reboots); signal
   metrics (RSSI, noise, channel, tx rate) still come from `wdutil info`.
 
+## decolog.py
+- Python script (needs `tplinkrouterc6u`; see `requirements.txt`) that runs on a
+  machine on the home network, from a user crontab **every minute**.
+- Signs in to the main Deco's local web API with the library's `TPLinkDecoClient`.
+  Log fetch mirrors the web UI (`webpages/modules/advanced/system/sysLog/models.js`):
+  1. encrypted `admin/log_export?form=feedback_log` with
+     `{"operation":"build","level":8}` (8 = ALL; without this the export is a stale snapshot),
+  2. plain GET `admin/log_export?form=save_log&operation=save` with the session's
+     `stok` and `sysauth` cookie, which returns a tar.gz containing `syslog.log`.
+- The Deco log buffer holds only 2–4 minutes, because TP-Link cloud-auth (`tpap`)
+  writes about 1,000 lines a minute (including certificates and tokens). Those
+  lines are filtered out (`DEFAULT_DROP`). New entries are appended to
+  `deco-syslog-YYYY-MM-DD.log` (earlier days are gzipped). A `# GAP` line marks a
+  fetch with no overlap, meaning entries were lost.
+- Every 10 minutes (`snapshot_minutes`) it also logs `deco-nodes.csv` (one row
+  per unit: role, `group_status`, parent, backhaul signal and rates) and
+  `deco-clients.csv` (which unit each client is on, via `client_list` queried
+  per unit MAC).
+- Config: `~/.config/decolog/decolog.conf` (template: `decolog.conf.example`).
+  Output defaults to `~/Dropbox/speedlog/deco-<hostname>/`.
+- The Deco allows one admin session at a time, so each run signs out and will
+  log out anyone using the web admin page.
+- This Claude session's shell can't reach the LAN ("No route to host"). Run live
+  tests through the user's Terminal panel instead.
+- First findings (Dec 21, 2026): units are BE25s. Satellites
+  flip between `connected` and
+  `disconnected` over minutes. The main unit's log shows hundreds of `nrd`
+  disassociation and `wds delete sta` (mesh backhaul) events every few minutes.
+
 ## Privacy
 Never commit log files (`*.csv`, `speedlog/` are in `.gitignore`).
 BSSIDs can be geolocated via public Wi-Fi databases.
