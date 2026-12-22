@@ -1,2 +1,6 @@
 speedlog/
 *.csv
+.venv/
+*.log
+decolog.conf
+__pycache__/
