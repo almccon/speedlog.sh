@@ -22,7 +22,9 @@ backhaul with 5 GHz signal level 0-1 or no 5 GHz link rate reported.
 
 "Unreachable" means MIN_FAILS or more polls in a row failed: the machine running
 decolog.py could not reach the main unit. That can be the main unit, the mesh,
-or that machine's own connection. Satellite status is unknown meanwhile.
+or that machine's own Wi-Fi. Satellite status is unknown meanwhile. Failed polls
+don't count while another logging machine is getting through, or while a machine
+that is normally wired has no network connection at all (a loose cable, say).
 
 A dashed line marks a restart of the main unit's mesh software (its "awn"
 process id changed in the system log).
@@ -38,6 +40,7 @@ import math
 import os
 import re
 import sys
+from bisect import bisect_left
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 from html import escape
@@ -46,6 +49,7 @@ from pathlib import Path
 HOLD = timedelta(minutes=15)    # snapshots are normally 10 minutes apart
 POLL = timedelta(seconds=200)   # polls further apart than this are not "in a row"
 MIN_FAILS = 3
+TEST_GAP = timedelta(minutes=30)  # speed tests vouch for the time between them
 
 INK, INK2, GRID, AXIS = '#191919', '#666666', '#e7e7e7', '#c2c2c2'
 CLIENTS, RATE, MOVES, SPEED = '#257de0', '#e24d8b', '#666666', '#257de0'
@@ -100,9 +104,12 @@ def link_rate(row):
 
 
 def load(dirs, start):
-    """Return ({mac: unit}, [snapshot times], [failed poll times], {time: moves})."""
-    units, times, failures, moves = {}, set(), [], {}
+    """Return ({mac: unit}, [snapshot times], {folder: ([failed polls], [good polls])},
+    {time: moves})."""
+    units, times, polls, moves = {}, set(), {}, {}
     for d in dirs:
+        failures, good = [], set()
+        polls[d] = failures, good
         counts, homes = Counter(), defaultdict(dict)
         for c in read_csv(d / 'deco-clients.csv'):
             counts[c['timestamp'], c['deco_mac']] += 1
@@ -119,6 +126,7 @@ def load(dirs, start):
             if not row['mac'] or row['group_status'] is None:
                 continue
             times.add(t)
+            good.add(t)
             u = units.setdefault(row['mac'], {'mac': row['mac'], 'points': {}})
             u['name'], u['role'] = row['name'], row['role']
             u['points'][t] = {
@@ -131,12 +139,12 @@ def load(dirs, start):
         for (t0, k0), (t1, k1) in zip(stamps, stamps[1:]):
             if t1 - t0 <= HOLD:
                 moves[t1] = sum(homes[k0].get(c, unit) != unit for c, unit in homes[k1].items())
-    return units, sorted(times), sorted(failures), moves
+    return units, sorted(times), polls, moves
 
 
 def read_syslogs(dirs, start):
-    """Return ([successful fetch times], [main unit restart times])."""
-    fetched, awn = [], []
+    """Return ({folder: [successful fetch times]}, [main unit restart times])."""
+    fetched, awn = {d: [] for d in dirs}, []
     for d in dirs:
         for f in sorted(d.glob('deco-syslog-*.log*')):
             if f.name[12:22] < f'{start:%Y-%m-%d}':
@@ -147,7 +155,7 @@ def read_syslogs(dirs, start):
                     if line.startswith('# fetched '):
                         t = when({'timestamp': line[10:34]})
                         if t and t >= start:
-                            fetched.append(t)
+                            fetched[d].append(t)
                     elif ' awn[' in line and (m := re.search(r' awn\[(\d+)\]', line)):
                         try:
                             t = datetime.strptime(line[:24], '%a %b %d %H:%M:%S %Y')
@@ -156,7 +164,7 @@ def read_syslogs(dirs, start):
                         awn.append((t.astimezone(), m[1]))
     awn.sort()
     restarts = [t for (_, a), (t, b) in zip(awn, awn[1:]) if a != b and t >= start]
-    return sorted(fetched), restarts
+    return fetched, restarts
 
 
 def load_speedtests(dirs, start):
@@ -192,6 +200,54 @@ def outages(failures, successes):
             out.append((run[0], t if joined else run[-1]))
         run = [] if ok else [t]
     return out
+
+
+def unplugged(logdir):
+    """[(from, to)] when a normally wired logging machine had no connection.
+
+    Read from its speed tests. A Wi-Fi machine is never excused: losing Wi-Fi
+    may be the very outage we are looking for.
+    """
+    log = logdir.resolve().parent / (logdir.resolve().name.removeprefix('deco-') + '.csv')
+    if not log.exists():
+        return []
+    with log.open(newline='', errors='replace') as fh:
+        tests = [(t, r[1]) for r in csv.reader(fh)
+                 if len(r) > 4 and (t := when({'timestamp': r[0]}))]
+    links = Counter(link for _, link in tests if link != 'none')
+    if links['wired'] <= links['wifi']:
+        return []
+    out = []
+    for (t0, a), (t1, b) in zip(tests, tests[1:]):
+        if 'none' in (a, b) and t1 - t0 <= TEST_GAP:
+            out.append((t0, t1))
+    if tests[-1][1] == 'none':
+        out.append((tests[-1][0], tests[-1][0] + TEST_GAP))
+    return out
+
+
+def judge_polls(polls):
+    """Return ([outages], seconds of useful polling) from {folder: (failed, good)}."""
+    everything, down = [], []
+    for d, (failed, good) in polls.items():
+        others = sorted(t for o, (_, g) in polls.items() if o != d for t in g)
+        excused = unplugged(d) if failed else []
+
+        def counts(t):
+            i = bisect_left(others, t - POLL)
+            return not (i < len(others) and others[i] <= t + POLL
+                        or any(a <= t <= b for a, b in excused))
+
+        failed = [t for t in failed if counts(t)]
+        down += outages(failed, good)
+        everything += failed + list(good)
+    merged = []
+    for a, b in sorted(down):
+        if merged and a <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(b, merged[-1][1]))
+        else:
+            merged.append((a, b))
+    return merged, polled_time(sorted(everything))
 
 
 def load_firmware(dirs, start):
@@ -525,15 +581,16 @@ def main():
 
     end = datetime.now().astimezone()
     start = end - timedelta(hours=args.hours)
-    units, times, failures, moves = load(args.logdir, start)
+    units, times, polls, moves = load(args.logdir, start)
     fetched, restarts = read_syslogs(args.logdir, start)
     if times:    # do not leave most of the chart blank while history builds up
         start = max(start, times[0] - (end - times[0]) * 0.01)
-        failures = [t for t in failures if t >= start]
-    good = times + fetched
+    down, polled = judge_polls({d: ([t for t in failed if t >= start],
+                                    [t for t in sorted(good) + fetched[d] if t >= start])
+                                for d, (failed, good) in polls.items()})
     svg = render({
         'units': units, 'times': times, 'moves': moves,
-        'down': outages(failures, good), 'polled': polled_time(sorted(failures + good)),
+        'down': down, 'polled': polled,
         'restarts': [t for t in restarts if t >= start],
         'tests': load_speedtests(args.logdir, start),
         'firmware': load_firmware(args.logdir, end - timedelta(days=3)),

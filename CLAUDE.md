@@ -85,6 +85,11 @@ locations and plot them.
 - Black "unreachable" = 3 or more failed polls in a row. It means the *logging
   machine* couldn't reach the main unit, so it can also be that machine's own
   Wi-Fi or the satellite it's on. Gray bands carry it through every row.
+- Each logging machine is judged separately. Failed polls don't count if another
+  logger got through within 200 seconds, or if a normally wired logger had no
+  network connection (link `none` in its speed tests). Wi-Fi loggers are never
+  excused that way, because losing Wi-Fi may be the outage itself. The logger's
+  speed tests are matched by name: `deco-<hostname>/` and `<hostname>.csv`.
 - Dashed line = main unit restart, detected from a new `awn` process ID in the
   system log.
 - Amber "degraded" = connected but offline to the internet, or on wireless
