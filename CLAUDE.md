@@ -79,6 +79,9 @@ locations and plot them.
 - Top row: speed tests, one panel per machine, read automatically from the CSVs
   in LOGDIR's parent folder. Tests on any Wi-Fi network other than the machine's
   most-used one are left out.
+- Speed test dots are colored by download speed: green at 80 Mbps and up, through
+  yellow at 50, to red at 20 and below (`SPEED_COLORS`). The cable plan's best is
+  about 100 Mbps; change the thresholds if the plan changes.
 - Then one row per Deco unit (main unit first): status strip, client count, and
   5 GHz backhaul link rate (satellites) or devices that switched units since the
   last snapshot (main unit). Separate small panels, never two y-axes on one.

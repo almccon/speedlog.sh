@@ -52,7 +52,7 @@ MIN_FAILS = 3
 TEST_GAP = timedelta(minutes=30)  # speed tests vouch for the time between them
 
 INK, INK2, GRID, AXIS = '#191919', '#666666', '#e7e7e7', '#c2c2c2'
-CLIENTS, RATE, MOVES, SPEED = '#257de0', '#e24d8b', '#666666', '#257de0'
+CLIENTS, RATE, MOVES = '#257de0', '#e24d8b', '#666666'
 # color, strip height: height repeats the meaning for color-blind readers
 STATUS = {
     'connected': ('#0aac23', 5),
@@ -372,9 +372,37 @@ def draw_panel(svg, top, plot_w, vmax, label):
     svg.text(LEFT - 6, top + PANEL / 2 + 4, label, 10, anchor='end')
 
 
+# Speed test colors, blended in between: (Mbps, color). The cable plan tops out
+# at about 100 Mbps, so 80 and up is as good as it gets.
+FULL_SPEED = 100
+SPEED_COLORS = [(20, STATUS['disconnected'][0]), (50, STATUS['degraded'][0]),
+                (80, STATUS['connected'][0])]
+
+
+def speed_color(mbps):
+    if mbps <= SPEED_COLORS[0][0]:
+        return SPEED_COLORS[0][1]
+    for (lo, a), (hi, b) in zip(SPEED_COLORS, SPEED_COLORS[1:]):
+        if mbps < hi:
+            f = (mbps - lo) / (hi - lo)
+            return '#' + ''.join(f'{round(int(a[i:i + 2], 16) * (1 - f) + int(b[i:i + 2], 16) * f):02x}'
+                                 for i in (1, 3, 5))
+    return SPEED_COLORS[-1][1]
+
+
+def draw_speed_key(svg, x, y, w):
+    stops = ''.join(f'<stop offset="{m / FULL_SPEED:.2f}" stop-color="{c}"/>' for m, c in SPEED_COLORS)
+    svg.out.append(f'<defs><linearGradient id="speed">{stops}</linearGradient></defs>')
+    svg.rect(x, y, w, 6, 'url(#speed)')
+    for m in [0] + [m for m, _ in SPEED_COLORS]:
+        svg.text(x + w * m / FULL_SPEED, y + 18, f'{m}+' if m == SPEED_COLORS[-1][0] else f'{m}', 10,
+                 anchor='middle' if m else 'start')
+
+
 def draw_speedtests(svg, x, y0, plot_w, tests, max_speed):
     svg.text(24, y0 + 13, 'Internet', 14, INK, weight=600)
-    svg.text(24, y0 + 30, 'Speed tests, download', 11)
+    svg.text(24, y0 + 30, 'Speed tests, download Mbps', 11)
+    draw_speed_key(svg, 24, y0 + 39, 130)
     for i, (machine, rows) in enumerate(tests.items()):
         top = y0 + STRIP + i * (PANEL + 2 * GAP)
         svg.text(LEFT, top - 5, machine, 11, INK, weight=600)
@@ -383,7 +411,7 @@ def draw_speedtests(svg, x, y0, plot_w, tests, max_speed):
             when_ = f'{machine}, {t:%b %-d %-I:%M %p}'
             if mbps is not None:
                 cy = top + PANEL * (1 - mbps / max_speed)
-                svg.out.append(f'<circle cx="{x(t):.1f}" cy="{cy:.1f}" r="2.5" fill="{SPEED}">'
+                svg.out.append(f'<circle cx="{x(t):.1f}" cy="{cy:.1f}" r="3" fill="{speed_color(mbps)}">'
                                f'<title>{escape(when_)}: {mbps:.0f} Mbps</title></circle>')
                 continue
             color = STATUS['disconnected'][0] if linked else STATUS['unreachable'][0]
@@ -554,7 +582,7 @@ def render(data, start, end, hours):
     for t in tick_list:
         label = f'{t:%b %-d}' if daily or (t.hour == 0 and t.minute == 0) else f'{t:%-I:%M %p}'
         svg.text(x(t), base, label, 11, anchor='middle')
-    svg.text(LEFT, base + 22, 'Speed tests: blue dot = download speed, red × = failed, '
+    svg.text(LEFT, base + 22, 'Speed tests: dot = download speed, colored by speed; red × = failed; '
              'black × = that machine had no network connection. Gray band: the logging machine '
              'could not reach the main unit.', 11)
     svg.text(LEFT, base + 37, 'Units: blue = clients. Pink = 5 GHz backhaul link rate, the lower '
