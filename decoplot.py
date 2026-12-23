@@ -456,9 +456,12 @@ def draw_speedtests(svg, x, y0, plot_w, tests, max_speed):
             cx, cy = x(t), top + PANEL - 5
             svg.out.append(f'<path d="M{cx - 3:.1f} {cy - 3:.1f}l6 6m0 -6l-6 6" stroke="{color}" '
                            f'stroke-width="1.8"><title>{escape(when_)}: {note}</title></path>')
-        failed = sum(m is None for _, m, _ in rows)
-        svg.text(LEFT + plot_w + 8, top + 18, f'{100 * failed / len(rows):.0f}%', 13, INK, weight=600)
-        svg.text(LEFT + plot_w + 8, top + 32, 'failed', 10)
+        latest = max(rows, key=lambda r: r[0])[1]
+        value, *notes = (('failed', 'latest') if latest is None else
+                         (f'{latest:.0f}', 'Mbps', 'latest'))
+        svg.text(LEFT + plot_w + 8, top + 18, value, 13, INK, weight=600)
+        for n, note in enumerate(notes):
+            svg.text(LEFT + plot_w + 8, top + 32 + 12 * n, note, 10)
 
 
 def render(data, start, end, hours):
@@ -611,7 +614,9 @@ def render(data, start, end, hours):
             else:
                 value = f'{last["rate"]:,.0f}' if last['rate'] else '–'
             svg.text(rx, y2 + 18, value, 13, INK, weight=600)
-            svg.text(rx, y2 + 32, 'backhaul' if last['link'] == 'wired' else 'Mbps', 10)
+            notes = ['backhaul'] if last['link'] == 'wired' else ['Mbps', 'backhaul']
+            for n, note in enumerate(notes):
+                svg.text(rx, y2 + 32 + 12 * n, note, 10)
 
     for t in restarts:
         svg.line(x(t), TOP + STRIP, x(t), bottom, INK, 'stroke-dasharray="4 3"')
