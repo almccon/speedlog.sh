@@ -56,6 +56,7 @@ MIN_FAILS = 3
 TEST_GAP = timedelta(minutes=30)  # speed tests vouch for the time between them
 
 INK, INK2, GRID, AXIS = '#191919', '#666666', '#e7e7e7', '#c2c2c2'
+DIVIDER = '#a9bbd9'    # bluish, to stand apart from the gray gridlines and axes
 CLIENTS, RATE, MOVES = '#257de0', '#e24d8b', '#666666'
 # color, strip height: height repeats the meaning for color-blind readers
 STATUS = {
@@ -564,7 +565,7 @@ def render(data, start, end, hours):
                    [(a, b, p['clients']) for a, b, p in sp], CLIENTS)
         rx = LEFT + plot_w + 8
         svg.text(rx, y1 + 18, f'{last["clients"]}', 13, INK, weight=600)
-        svg.text(rx, y1 + 32, 'latest', 10)
+        svg.text(rx, y1 + 32, 'client' if last['clients'] == 1 else 'clients', 10)
 
         # --- backhaul rate, or devices switching units in the main unit's row
         if master:
@@ -590,11 +591,18 @@ def render(data, start, end, hours):
             else:
                 value = f'{last["rate"]:,.0f}' if last['rate'] else '–'
             svg.text(rx, y2 + 18, value, 13, INK, weight=600)
-            svg.text(rx, y2 + 32, 'latest', 10)
+            svg.text(rx, y2 + 32, 'backhaul' if last['link'] == 'wired' else 'Mbps', 10)
 
     for t in restarts:
         svg.line(x(t), TOP + STRIP, x(t), bottom, INK, 'stroke-dasharray="4 3"')
         svg.text(x(t) + 4, units_top - 5, 'main unit restart', 10, INK)
+
+    # --- rules between sections, on white so the bands and gridlines stop short of them
+    for i in range(len(order)):
+        y = units_top + i * ROW - (8 if i else 22)    # clear of the restart label
+        if i or tests:
+            svg.rect(0, y - 3, WIDTH, 6, '#ffffff')
+            svg.rect(24, y - 0.75, WIDTH - 48, 1.5, DIVIDER)
 
     base = bottom + 16
     for t in tick_list:
