@@ -80,6 +80,8 @@ locations and plot them.
   in LOGDIR's parent folder. Tests on any Wi-Fi network other than the machine's
   most-used one are left out, and so are tests with no connection (link `none`)
   if the machine was last seen on another Wi-Fi network. Wired tests are all kept.
+- Row order: main unit, then the names in `station-order.txt` (LOGDIR's parent
+  folder, one per line), then any others alphabetically.
 - Machine labels come from `device-names.txt` in LOGDIR's parent folder (lines of
   `hostname = description`; default is the hostname). It lives with the logs, not
   in the repo. Update it when the user says a machine has moved. A name applies

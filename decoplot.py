@@ -15,7 +15,9 @@ connection is kept only if the machine was last seen on that network, or wired.
 Machines are labeled by hostname, or by the description given for it in
 device-names.txt in that same folder ("hostname = description" lines).
 
-Then one row per Deco unit, main unit first, all sharing one time axis:
+Then one row per Deco unit, all sharing one time axis. The main unit is first,
+then the order of names in station-order.txt in that same folder, then the rest
+by name. Each row has:
   - status strip: connected / degraded / disconnected / no data
   - number of clients attached to the unit
   - satellites: 5 GHz backhaul link rate (the lower of rx and tx)
@@ -182,6 +184,22 @@ def load_names(dirs):
                 if eq and name.strip() and not line.lstrip().startswith('#'):
                     names[host.strip()] = name.strip()
     return names
+
+
+def plain(name):
+    """For matching names: ignore case and curly versus straight apostrophes."""
+    return name.replace('\u2019', "'").strip().lower()
+
+
+def load_order(dirs):
+    """Return {station name: position} from station-order.txt next to the logs."""
+    order = {}
+    for f in sorted({d.resolve().parent / 'station-order.txt' for d in dirs}):
+        if f.exists():
+            for line in f.read_text(encoding='utf-8', errors='replace').splitlines():
+                if line.strip() and not line.lstrip().startswith('#'):
+                    order.setdefault(plain(line), len(order))
+    return order
 
 
 def load_speedtests(dirs, start):
@@ -446,7 +464,9 @@ def draw_speedtests(svg, x, y0, plot_w, tests, max_speed):
 def render(data, start, end, hours):
     units, times, moves = data['units'], data['times'], data['moves']
     down, restarts, tests = data['down'], data['restarts'], data['tests']
-    order = sorted(units.values(), key=lambda u: (u['role'] != 'master', u['name'].lower()))
+    rank = data['order']
+    order = sorted(units.values(), key=lambda u: (
+        u['role'] != 'master', rank.get(plain(u['name']), len(rank)), plain(u['name'])))
     units_top = TOP + (len(tests) * (PANEL + 2 * GAP) + 22 if tests else 0)
     height = units_top + ROW * max(len(order), 1) + 50
     svg = SVG()
@@ -647,6 +667,7 @@ def main():
         'down': down, 'polled': polled,
         'restarts': [t for t in restarts if t >= start],
         'tests': load_speedtests(args.logdir, start),
+        'order': load_order(args.logdir),
         'firmware': load_firmware(args.logdir, end - timedelta(days=3)),
     }, start, end, args.hours)
 
