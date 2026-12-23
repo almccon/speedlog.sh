@@ -26,8 +26,11 @@ locations and plot them.
 
 ## speedlog.sh
 - Runs from **root's crontab** (`sudo crontab -e`), because `wdutil info`
-  needs root to report Wi-Fi details. Currently set to `*/5 * * * *`
-  (every 5 min); Ookla rate-limits aggressive polling so don't go faster.
+  needs root to report Wi-Fi details.
+- Test 2-3 times an hour per machine at most, to go easy on the free LibreSpeed
+  servers (a test runs about 30 seconds and can move well over 100 MB). Stagger the
+  machines: tests that overlap split the connection and both look slow. Minutes
+  as of Dec 23, 2026: machine 1: 0,30; machine 3: 9,27,45; machine 4: 20,50.
 - Appends one CSV row per run to `/Users/<OWNER>/speedlog/<hostname>.csv`.
 - Columns: timestamp (UTC), link (wired/wifi/none), iface, ssid, bssid,
   rssi_dbm, noise_dbm, channel, tx_rate_mbps, ping_ms, jitter_ms,

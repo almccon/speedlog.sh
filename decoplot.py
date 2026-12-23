@@ -55,7 +55,7 @@ from pathlib import Path
 HOLD = timedelta(minutes=15)    # snapshots are normally 10 minutes apart
 POLL = timedelta(seconds=200)   # polls further apart than this are not "in a row"
 MIN_FAILS = 3
-TEST_GAP = timedelta(minutes=30)  # speed tests vouch for the time between them
+TEST_GAP = timedelta(minutes=45)  # tests are up to 30 minutes apart; speed tests vouch for the time between them
 
 INK, INK2, GRID, AXIS = '#191919', '#666666', '#e7e7e7', '#c2c2c2'
 DIVIDER = '#a9bbd9'    # bluish, to stand apart from the gray gridlines and axes
