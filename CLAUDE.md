@@ -80,6 +80,10 @@ locations and plot them.
   in LOGDIR's parent folder. Tests on any Wi-Fi network other than the machine's
   most-used one are left out, and so are tests with no connection (link `none`)
   if the machine was last seen on another Wi-Fi network. Wired tests are all kept.
+- Machine labels come from `device-names.txt` in LOGDIR's parent folder (lines of
+  `hostname = description`; default is the hostname). It lives with the logs, not
+  in the repo. Update it when the user says a machine has moved. A name applies
+  to the machine's whole history. Keep names unique.
 - Speed test dots are colored by download speed: green at 80 Mbps and up, through
   yellow at 50, to red at 20 and below (`SPEED_COLORS`). The cable plan's best is
   about 100 Mbps; change the thresholds if the plan changes.

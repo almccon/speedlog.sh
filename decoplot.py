@@ -12,6 +12,9 @@ from speedlog.sh's CSVs in LOGDIR's parent folder, leaving out tests made on
 any Wi-Fi network other than the one that machine uses most. A test with no
 connection is kept only if the machine was last seen on that network, or wired.
 
+Machines are labeled by hostname, or by the description given for it in
+device-names.txt in that same folder ("hostname = description" lines).
+
 Then one row per Deco unit, main unit first, all sharing one time axis:
   - status strip: connected / degraded / disconnected / no data
   - number of clients attached to the unit
@@ -168,9 +171,21 @@ def read_syslogs(dirs, start):
     return fetched, restarts
 
 
+def load_names(dirs):
+    """Return {hostname: description} from device-names.txt next to the logs."""
+    names = {}
+    for f in {d.resolve().parent / 'device-names.txt' for d in dirs}:
+        if f.exists():
+            for line in f.read_text(encoding='utf-8', errors='replace').splitlines():
+                host, eq, name = line.partition('=')
+                if eq and name.strip() and not line.lstrip().startswith('#'):
+                    names[host.strip()] = name.strip()
+    return names
+
+
 def load_speedtests(dirs, start):
     """Return {machine: [(time, Mbps or None, had a network connection)]}."""
-    out = {}
+    out, names = {}, load_names(dirs)
     for f in sorted({p for d in dirs for p in d.resolve().parent.glob('*.csv')}):
         with f.open(newline='', errors='replace') as fh:    # some files have no header
             rows = [r for r in csv.reader(fh) if len(r) > 4 and r[1] in ('wifi', 'wired', 'none')]
@@ -186,7 +201,7 @@ def load_speedtests(dirs, start):
             mbps = num(r[12]) if len(r) > 14 and r[14] != 'FAILED' else 0
             tests.append((t, mbps or None, r[1] != 'none'))
         if tests:
-            out[f.stem] = tests
+            out[names.get(f.stem, f.stem)] = tests
     return out
 
 
@@ -629,7 +644,8 @@ def main():
 
     # replace in one step so a viewer or Dropbox never sees half a file
     tmp = args.output.with_name(f'.{args.output.name}.tmp')
-    tmp.write_text(svg, encoding='utf-8')
+    # Finder's preview doesn't assume UTF-8, so write anything beyond ASCII as &#NNNN;
+    tmp.write_text(svg, encoding='ascii', errors='xmlcharrefreplace')
     os.replace(tmp, args.output)
 
 
