@@ -9,7 +9,8 @@ Standard library only, so any Python 3.9+ will do.
 
 The top row shows internet speed tests, one panel per machine. They are read
 from speedlog.sh's CSVs in LOGDIR's parent folder, leaving out tests made on
-any Wi-Fi network other than the one that machine uses most.
+any Wi-Fi network other than the one that machine uses most. A test with no
+connection is kept only if the machine was last seen on that network, or wired.
 
 Then one row per Deco unit, main unit first, all sharing one time axis:
   - status strip: connected / degraded / disconnected / no data
@@ -175,10 +176,12 @@ def load_speedtests(dirs, start):
             rows = [r for r in csv.reader(fh) if len(r) > 4 and r[1] in ('wifi', 'wired', 'none')]
         ssids = Counter(r[3] for r in rows if r[1] == 'wifi' and r[3])
         home = ssids.most_common(1)[0][0] if ssids else ''
-        tests = []
+        tests, at_home = [], True
         for r in rows:
+            if r[1] != 'none':    # with no connection, assume it hasn't moved
+                at_home = r[1] == 'wired' or not r[3] or r[3] == home
             t = when({'timestamp': r[0]})
-            if t is None or t < start or (r[1] == 'wifi' and r[3] and r[3] != home):
+            if t is None or t < start or not at_home:
                 continue
             mbps = num(r[12]) if len(r) > 14 and r[14] != 'FAILED' else 0
             tests.append((t, mbps or None, r[1] != 'none'))

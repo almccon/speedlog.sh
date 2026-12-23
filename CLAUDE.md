@@ -78,7 +78,8 @@ locations and plot them.
   one SVG: `decoplot.py [--hours 72] OUTPUT.svg LOGDIR [LOGDIR ...]`.
 - Top row: speed tests, one panel per machine, read automatically from the CSVs
   in LOGDIR's parent folder. Tests on any Wi-Fi network other than the machine's
-  most-used one are left out.
+  most-used one are left out, and so are tests with no connection (link `none`)
+  if the machine was last seen on another Wi-Fi network. Wired tests are all kept.
 - Speed test dots are colored by download speed: green at 80 Mbps and up, through
   yellow at 50, to red at 20 and below (`SPEED_COLORS`). The cable plan's best is
   about 100 Mbps; change the thresholds if the plan changes.
