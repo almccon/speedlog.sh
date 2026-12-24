@@ -30,7 +30,8 @@ locations and plot them.
 - Test 2-3 times an hour per machine at most, to go easy on the free LibreSpeed
   servers (a test runs about 30 seconds and can move well over 100 MB). Stagger the
   machines: tests that overlap split the connection and both look slow. Minutes
-  as of Dec 23, 2026: machine 1: 0,30; machine 3: 9,27,45; machine 4: 20,50.
+  as of Dec 23, 2026: machine 1: 0,30; machine 2: 5,35;
+  machine 3: 9,27,45; machine 4: 20,50.
 - Appends one CSV row per run to `/Users/<OWNER>/speedlog/<hostname>.csv`.
 - Columns: timestamp (UTC), link (wired/wifi/none), iface, ssid, bssid,
   rssi_dbm, noise_dbm, channel, tx_rate_mbps, ping_ms, jitter_ms,
@@ -125,6 +126,33 @@ locations and plot them.
   belong to no network and are left out, as are networks with fewer than 2
   successful tests. Lines break when a network goes unused for over 24 hours.
 - `plotscript` still works directly on a whole CSV, with all networks mixed.
+
+## Which machine does what (as of Dec 23, 2026)
+This repo is public. Refer to machines by number here, and keep hostnames, network
+names, station names, and locations out of code, notes, and commit messages. The key
+is in the comments of `device-names.txt`, next to the logs.
+- Machine 1 (Linux, wired, always on): speed tests, and the only machine
+  that runs `decolog.py`.
+- Machine 2 (Linux, Wi-Fi): speed tests only.
+- Machine 3 (macOS, must stay awake): speed tests; every 10 minutes it copies both
+  Linux machines' `~/Dropbox/speedlog/` with rsync over SSH, then draws `deco.svg` two
+  minutes later. The Linux machines don't run Dropbox.
+- Machine 4 (macOS, roaming): speed tests and `speedplot.py`, so the per-network charts
+  update only while it's awake.
+- Only one machine should copy the logs and draw `deco.svg`, because they all write to
+  the same Dropbox folder.
+
+### Cron on macOS: what goes wrong
+- No `flock`; use `/usr/bin/lockf -s -t 0 -k LOCKFILE COMMAND`.
+- Errors go to local mail: `tail -40 /var/mail/$USER`.
+- `Permission denied (publickey)` although it works in Terminal: cron has no SSH agent,
+  and `~/.ssh/config` may pick another key. Name a key without a passphrase
+  (`ssh -i /Users/<OWNER>/.ssh/id_ed25519`), and install that one with
+  `ssh-copy-id -f -i KEY.pub`. Test with `env -i HOME="$HOME" PATH=/usr/bin:/bin ssh ...`.
+- `Resource deadlock avoided`: probably a Dropbox file that is online-only. Set the
+  `speedlog` folder to "Make available offline" in Finder.
+- Saving a crontab can hang until a macOS permission pop-up is answered. Check with
+  `crontab -l` afterward.
 
 ## Privacy
 Never commit log files (`*.csv`, `speedlog/` are in `.gitignore`).
