@@ -30,7 +30,7 @@ locations and plot them.
 - Test 2-3 times an hour per machine at most, to go easy on the free LibreSpeed
   servers (a test runs about 30 seconds and can move well over 100 MB). Stagger the
   machines: tests that overlap split the connection and both look slow. Minutes
-  as of Dec 23, 2026: machine 1: 0,30; machine 2: 5,35;
+  as of Dec 30, 2026: machine 5: 0,30; machine 2: 5,35;
   machine 3: 9,27,45; machine 4: 20,50.
 - Appends one CSV row per run to `/Users/<OWNER>/speedlog/<hostname>.csv`.
 - Columns: timestamp (UTC), link (wired/wifi/none), iface, ssid, bssid,
@@ -73,7 +73,8 @@ locations and plot them.
   log out anyone using the web admin page.
 - This Claude session's shell can't reach the LAN ("No route to host"). Run live
   tests through the user's Terminal panel instead.
-- First findings (Dec 21, 2026): units are BE25s. Satellites
+- First findings (Dec 21, 2026): units are BE25s, except one BE25-Outdoor, whose
+  firmware has its own version numbers, so it normally differs from the others. Satellites
   flip between `connected` and
   `disconnected` over minutes.
 
@@ -127,20 +128,32 @@ locations and plot them.
   successful tests. Lines break when a network goes unused for over 24 hours.
 - `plotscript` still works directly on a whole CSV, with all networks mixed.
 
-## Which machine does what (as of Dec 23, 2026)
+## Which machine does what (as of Dec 30, 2026)
 This repo is public. Refer to machines by number here, and keep hostnames, network
 names, station names, and locations out of code, notes, and commit messages. The key
 is in the comments of `device-names.txt`, next to the logs.
-- Machine 1 (Linux, wired, always on): speed tests, and the only machine
-  that runs `decolog.py`.
-- Machine 2 (Linux, Wi-Fi): speed tests only.
-- Machine 3 (macOS, must stay awake): speed tests; every 10 minutes it copies both
+- Machine 1 (Linux laptop): retired Dec 27, 2026; its logs stay on the charts. If it's
+  ever turned on again, remove its cron jobs first: they use machine 5's test times and
+  would start a second `decolog.py`.
+- Machine 2 (Linux, Wi-Fi): speed tests only, from a separate `speedlog` account. The
+  main account's home folder is encrypted (eCryptfs) and locked until someone signs in,
+  so after a restart cron couldn't reach the script and nothing was logged.
+- Machine 3 (macOS, must stay awake): speed tests; every 10 minutes it copies the
   Linux machines' `~/Dropbox/speedlog/` with rsync over SSH, then draws `deco.svg` two
   minutes later. The Linux machines don't run Dropbox.
 - Machine 4 (macOS, roaming): speed tests and `speedplot.py`, so the per-network charts
   update only while it's awake.
+- Machine 5 (Linux, no desktop, wired to the main Deco, always on): speed tests, and the
+  only machine that runs `decolog.py`. A systemd service, `power-on.service`, makes it
+  start by itself after a power outage.
 - Only one machine should copy the logs and draw `deco.svg`, because they all write to
   the same Dropbox folder.
+
+### Cron on Linux: what goes wrong
+- Debian's cron may not search `/usr/local/bin`, where `librespeed-cli` is. Put a `PATH=`
+  line at the top of the crontab.
+- After renaming a machine, sign in to it once by hand from machine 3, or its copy may
+  fail because the new name isn't in `known_hosts`. Rename its log files to match, too.
 
 ### Cron on macOS: what goes wrong
 - No `flock`; use `/usr/bin/lockf -s -t 0 -k LOCKFILE COMMAND`.
