@@ -11,6 +11,9 @@ The top row shows internet speed tests, one panel per machine. They are read
 from speedlog.sh's CSVs in LOGDIR's parent folder, leaving out tests made on
 any Wi-Fi network other than the one that machine uses most. A test with no
 connection is kept only if the machine was last seen on that network, or wired.
+Under each panel is the Deco unit the machine was using, and tests on the slower
+2.4 GHz band are diamonds. Both come from the access point address (BSSID) in
+the speed log, which is derived from the unit's own MAC address.
 
 Machines are labeled by hostname, or by the description given for it in
 device-names.txt in that same folder ("hostname = description" lines).
@@ -69,8 +72,12 @@ STATUS = {
     'no data': ('#d4d4d4', 2),
 }
 
+# a unit's Wi-Fi addresses are its MAC address plus this, with a different first byte
+BANDS = {2: '2.4 GHz', 3: '5 GHz'}
+
 WIDTH, LEFT, RIGHT = 1280, 236, 76
 TOP, ROW, STRIP, PANEL, GAP = 92, 138, 14, 42, 12
+TEST_ROW = PANEL + 2 * GAP + 8
 
 
 def read_csv(path):
@@ -202,8 +209,19 @@ def load_order(dirs):
     return order
 
 
-def load_speedtests(dirs, start):
-    """Return {machine: [(time, Mbps or None, had a network connection)]}."""
+def access_point(bssid, units):
+    """Return (unit name, band) for a BSSID, or (None, None) if it is no unit of ours."""
+    ap = re.sub('[^0-9a-f]', '', bssid.lower())
+    for mac, u in units.items() if len(ap) == 12 else ():
+        mac = re.sub('[^0-9a-f]', '', mac.lower())
+        band = BANDS.get(int(ap[2:], 16) - int(mac[2:], 16))
+        if band:
+            return u['name'], band
+    return None, None
+
+
+def load_speedtests(dirs, start, units):
+    """Return {machine: [(time, Mbps or None, link, unit name or None, band or None)]}."""
     out, names = {}, load_names(dirs)
     for f in sorted({p for d in dirs for p in d.resolve().parent.glob('*.csv')}):
         with f.open(newline='', errors='replace') as fh:    # some files have no header
@@ -218,7 +236,7 @@ def load_speedtests(dirs, start):
             if t is None or t < start or not at_home:
                 continue
             mbps = num(r[12]) if len(r) > 14 and r[14] != 'FAILED' else 0
-            tests.append((t, mbps or None, r[1] != 'none'))
+            tests.append((t, mbps or None, r[1], *access_point(r[4], units)))
         if tests:
             out[names.get(f.stem, f.stem)] = tests
     return out
@@ -436,20 +454,42 @@ def draw_speed_key(svg, x, y, w):
                  anchor='middle' if m else 'start')
 
 
+def draw_stations(svg, x, y, right, rows):
+    """Name the unit in use below the axis, with a tick wherever it changes."""
+    if not any(station for *_, station, _ in rows):
+        return    # always wired
+    runs = []
+    for t, _, link, station, _ in rows:
+        name = 'wired' if link == 'wired' else station or 'unknown station'
+        if link != 'none' and (not runs or runs[-1][1] != name):
+            runs.append((t, name))
+    for (t, name), nxt in zip(runs, [x(t) for t, _ in runs[1:]] + [right]):
+        svg.out.append(f'<path d="M{x(t):.1f} {y:.1f}v10" stroke="{INK2}" stroke-width="1.5">'
+                       f'<title>{escape(name)} from {t:%b %-d %-I:%M %p}</title></path>')
+        if nxt - x(t) > 5.2 * len(name) + 8:    # leave the name to the tooltip if it won't fit
+            svg.text(x(t) + 4, y + 10, name, 10)
+
+
 def draw_speedtests(svg, x, y0, plot_w, tests, max_speed):
     svg.text(24, y0 + 13, 'Internet', 14, INK, weight=600)
     svg.text(24, y0 + 30, 'Speed tests, download Mbps', 11)
     draw_speed_key(svg, 24, y0 + 39, 130)
     for i, (machine, rows) in enumerate(tests.items()):
-        top = y0 + STRIP + i * (PANEL + 2 * GAP)
+        top = y0 + STRIP + i * TEST_ROW
         svg.text(LEFT, top - 5, machine, 11, INK, weight=600)
         draw_panel(svg, top, plot_w, max_speed, 'Mbps')
-        for t, mbps, linked in rows:
+        draw_stations(svg, x, top + PANEL, LEFT + plot_w, rows)
+        for t, mbps, link, station, band in rows:
+            linked = link != 'none'
             when_ = f'{machine}, {t:%b %-d %-I:%M %p}'
             if mbps is not None:
                 cy = top + PANEL * (1 - mbps / max_speed)
-                svg.out.append(f'<circle cx="{x(t):.1f}" cy="{cy:.1f}" r="3" fill="{speed_color(mbps)}">'
-                               f'<title>{escape(when_)}: {mbps:.0f} Mbps</title></circle>')
+                shape = (f'path d="M{x(t):.1f} {cy - 3.8:.1f}l3.8 3.8l-3.8 3.8l-3.8 -3.8z" stroke="{INK}" stroke-width="0.8"'
+                         if band == BANDS[2] else f'circle cx="{x(t):.1f}" cy="{cy:.1f}" r="3"')
+                via = f' via {station}, {band}' if station else ' (wired)' if link == 'wired' else ''
+                svg.out.append(f'<{shape} fill="{speed_color(mbps)}">'
+                               f'<title>{escape(f"{when_}: {mbps:.0f} Mbps{via}")}</title>'
+                               f'</{shape.split()[0]}>')
                 continue
             color = STATUS['disconnected'][0] if linked else STATUS['unreachable'][0]
             note = 'test failed' if linked else 'no network connection'
@@ -470,8 +510,8 @@ def render(data, start, end, hours):
     rank = data['order']
     order = sorted(units.values(), key=lambda u: (
         u['role'] != 'master', rank.get(plain(u['name']), len(rank)), plain(u['name'])))
-    units_top = TOP + (len(tests) * (PANEL + 2 * GAP) + 22 if tests else 0)
-    height = units_top + ROW * max(len(order), 1) + 50
+    units_top = TOP + (len(tests) * TEST_ROW + 22 if tests else 0)
+    height = units_top + ROW * max(len(order), 1) + 65
     svg = SVG()
     span = (end - start).total_seconds()
     plot_w = WIDTH - LEFT - RIGHT
@@ -520,7 +560,7 @@ def render(data, start, end, hours):
                  STATUS['unreachable'][0], fill_opacity=0.1)
 
     if tests:
-        fastest = max((m or 0 for rows in tests.values() for _, m, _ in rows), default=0)
+        fastest = max((m or 0 for rows in tests.values() for _, m, *_ in rows), default=0)
         draw_speedtests(svg, x, TOP, plot_w, tests, nice_max(fastest, 20))
 
     points = [p for u in order for p in u['points'].values()]
@@ -633,9 +673,10 @@ def render(data, start, end, hours):
     for t in tick_list:
         label = f'{t:%b %-d}' if daily or (t.hour == 0 and t.minute == 0) else f'{t:%-I:%M %p}'
         svg.text(x(t), base, label, 11, anchor='middle')
-    svg.text(LEFT, base + 22, 'Speed tests: dot = download speed, colored by speed; red × = failed; '
-             'black × = that machine had no network connection. Gray band: the logging machine '
-             'could not reach the main unit.', 11)
+    svg.text(LEFT, base + 22, 'Speed tests: colored by download speed; diamond = 2.4 GHz Wi-Fi; '
+             'red × = failed; black × = no network connection. The station in use is named below '
+             'each panel.', 11)
+    svg.text(LEFT, base + 52, 'Gray band: the logging machine could not reach the main unit.', 11)
     svg.text(LEFT, base + 37, 'Units: blue = clients. Pink = 5 GHz backhaul link rate, the lower '
              'of rx and tx; gray base line = wired. Drops between 10-minute snapshots are not visible.', 11)
 
@@ -671,7 +712,7 @@ def main():
         'units': units, 'times': times, 'moves': moves,
         'down': down, 'polled': polled,
         'restarts': [t for t in restarts if t >= start],
-        'tests': load_speedtests(args.logdir, start),
+        'tests': load_speedtests(args.logdir, start, units),
         'order': load_order(args.logdir),
         'firmware': load_firmware(args.logdir, end - timedelta(days=3)),
     }, start, end, args.hours)

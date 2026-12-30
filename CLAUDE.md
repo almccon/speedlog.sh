@@ -19,9 +19,8 @@ locations and plot them.
   several Wi-Fi networks, so every log row records which connection it
   used rather than keeping separate logs.
 - Home Wi-Fi is a TP-Link Deco mesh. The BSSID identifies which Deco unit
-  (and band) the laptop is on; a BSSID→unit lookup table still needs to be
-  built (calibrate by standing next to each unit, or match against unit
-  MAC addresses in the Deco app). Slow results on a satellite unit with a
+  (and band) the laptop is on; `decoplot.py` works out the unit from it.
+  Slow results on a satellite unit with a
   strong signal may mean weak wireless backhaul to the main unit.
 
 ## speedlog.sh
@@ -94,6 +93,10 @@ locations and plot them.
 - Speed test dots are colored by download speed: green at 80 Mbps and up, through
   yellow at 50, to red at 20 and below (`SPEED_COLORS`). The cable plan's best is
   about 100 Mbps; change the thresholds if the plan changes.
+- Under each Wi-Fi machine's panel is the Deco unit it was using, with a tick at each
+  change; tests on 2.4 GHz are diamonds. Both come from the BSSID in the speed log: a
+  unit's MAC address plus 2 is its 2.4 GHz network, plus 3 is its 5 GHz one, and the
+  first byte varies (`access_point`). BSSIDs themselves are never written to the chart.
 - Then one row per Deco unit (main unit first): status strip, client count, and
   5 GHz backhaul link rate (satellites) or devices that switched units since the
   last snapshot (main unit). Separate small panels, never two y-axes on one.
@@ -172,7 +175,7 @@ Never commit log files (`*.csv`, `speedlog/` are in `.gitignore`).
 BSSIDs can be geolocated via public Wi-Fi databases.
 
 ## Planned next steps
-1. Verify Wi-Fi rows and build the Deco BSSID lookup table.
+1. Done: Deco units are identified from BSSIDs (see decoplot.py).
 2. Split the speed test charts by BSSID as well as by network (`plotscript` is
    adapted from ansemjo/speedtest-plotter).
 3. Later: a hub machine (old Intel Mac Mini running Debian/Ubuntu Server,
